@@ -4,5 +4,7 @@ idf_component_register(
         "board_mcp23017.c"
         "board_display.c"
     INCLUDE_DIRS "."
-    PRIV_REQUIRES driver
+    PRIV_REQUIRES 
+        esp_driver_i2c
+        esp_driver_gpio
 )

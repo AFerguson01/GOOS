@@ -1,7 +1,5 @@
 #pragma once
 
-#include "driver/gpio.h"
-
 /* 
     Shared I2C Bus
  */
