@@ -313,10 +313,7 @@ esp_err_t board_display_set_backlight(board_display_t *disp, bool enable, uint8_
     return err;
 }
 
-esp_err_t board_display_draw_bitmap(board_display_t *disp,
-                                    int x_start, int y_start,
-                                    int x_end, int y_end,
-                                    const void *color_data)
+esp_err_t board_display_draw_bitmap(board_display_t *disp, int x_start, int y_start, int x_end, int y_end, const void *color_data)
 {
     if (disp == NULL || disp->panel == NULL || color_data == NULL) {
         return ESP_ERR_INVALID_ARG;

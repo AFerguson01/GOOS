@@ -23,7 +23,7 @@ static const char *TAG = "board_dac3100";
 #define DAC3100_P0_DOSR_MSB         0x0Du
 #define DAC3100_P0_DOSR_LSB         0x0Eu
 #define DAC3100_P0_IFACE_CTRL_1     0x1Bu
-#define DAC3100_P0_DAC_DATA_PATH    0x3Fh
+#define DAC3100_P0_DAC_DATA_PATH    0x3Fu
 #define DAC3100_P0_DAC_MUTE_CTRL    0x40u
 #define DAC3100_P0_DAC_VOL_L        0x41u
 #define DAC3100_P0_DAC_VOL_R        0x42u
