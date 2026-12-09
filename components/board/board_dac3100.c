@@ -23,10 +23,19 @@ static const char *TAG = "board_dac3100";
 #define DAC3100_P0_DOSR_MSB         0x0Du
 #define DAC3100_P0_DOSR_LSB         0x0Eu
 #define DAC3100_P0_IFACE_CTRL_1     0x1Bu
+#define DAC3100_P0_INTR_FLAG_2      0x2Cu
+#define DAC3100_P0_HEADSET_STATUS   0x2Eu
 #define DAC3100_P0_DAC_DATA_PATH    0x3Fu
 #define DAC3100_P0_DAC_MUTE_CTRL    0x40u
 #define DAC3100_P0_DAC_VOL_L        0x41u
 #define DAC3100_P0_DAC_VOL_R        0x42u
+#define DAC3100_P0_HEADSET_DETECT   0x43u
+
+/* Page 0 bit masks */
+#define DAC3100_HS_DETECT_EN_MASK   0x80u /* D7: Headset detection enable */
+#define DAC3100_HS_DEBOUNCE_MASK    0x1Cu /* D4-D2: Headset insertion debounce */
+#define DAC3100_HS_DEBOUNCE_128MS   (2u << 2)
+#define DAC3100_HS_STATUS_MASK      0x10u /* D4: Instantaneous headset insertion status */
 
 /* Page 1 registers */
 #define DAC3100_P1_HP_DRIVERS       0x1Fu
@@ -110,21 +119,17 @@ static uint8_t dac_norm_to_digital_gain_u8(float vol_norm)
     return (uint8_t)(steps & 0xFF);
 }
 
-esp_err_t board_dac3100_init(board_dac3100_t *dac,
-                               i2c_master_bus_handle_t bus,
-                               const board_dac3100_cfg_t *cfg)
+esp_err_t board_dac3100_init(board_dac3100_t *dac, i2c_master_bus_handle_t bus, const board_dac3100_cfg_t *cfg)
 {
     if (dac == NULL || bus == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    uint8_t addr = (cfg != NULL && cfg->addr_7bit != 0)
-                       ? cfg->addr_7bit
-                       : BOARD_DAC3100_DEFAULT_ADDR_7BIT;
-    uint32_t scl_hz = (cfg != NULL && cfg->scl_speed_hz != 0)
-                          ? cfg->scl_speed_hz
-                          : BOARD_DAC3100_DEFAULT_SCL_HZ;
+    uint8_t addr = (cfg != NULL && cfg->addr_7bit != 0) ? cfg->addr_7bit : BOARD_DAC3100_DEFAULT_ADDR_7BIT;
+    uint32_t scl_hz = (cfg != NULL && cfg->scl_speed_hz != 0) ? cfg->scl_speed_hz : BOARD_DAC3100_DEFAULT_SCL_HZ;
     board_dac3100_out_t out = (cfg != NULL) ? cfg->out : BOARD_DAC3100_OUT_SPEAKER;
+    bool enable_jack = (cfg != NULL) ? cfg->enable_jack_detect : false;
+    bool auto_jack = (cfg != NULL) ? cfg->auto_jack_switch : false;
 
     *dac = (board_dac3100_t){
         .dev = NULL,
@@ -132,6 +137,8 @@ esp_err_t board_dac3100_init(board_dac3100_t *dac,
         .current_page = DAC3100_PAGE_UNKNOWN,
         .out = out,
         .muted = false,
+        .auto_jack_switch = false,
+        .headset_detected = false,
     };
 
     i2c_device_config_t dev_cfg = {
@@ -229,7 +236,18 @@ esp_err_t board_dac3100_init(board_dac3100_t *dac,
         return err;
     }
 
-    ESP_LOGI(TAG, "DAC3100 initialized at 0x%02X (BCLK PLL -> 44.1 kHz)", dac->addr_7bit);
+    if (enable_jack || auto_jack) {
+        err = board_dac3100_set_jack_detect(dac, true, auto_jack);
+        if (err != ESP_OK) {
+            return err;
+        }
+        err = board_dac3100_update_auto_output(dac, NULL);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+
+    ESP_LOGI(TAG, "DAC3100 initialized at 0x%02X (BCLK PLL -> 44.1 kHz, auto_jack=%d)", dac->addr_7bit, (int)dac->auto_jack_switch);
     return ESP_OK;
 }
 
@@ -284,5 +302,85 @@ esp_err_t board_dac3100_set_output(board_dac3100_t *dac, board_dac3100_out_t out
     }
 
     dac->out = out;
+    return ESP_OK;
+}
+
+esp_err_t board_dac3100_set_jack_detect(board_dac3100_t *dac, bool enable, bool auto_switch)
+{
+    if (dac == NULL || dac->dev == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    bool hw_enable = enable || auto_switch;
+    uint8_t mask = (uint8_t)(DAC3100_HS_DETECT_EN_MASK | DAC3100_HS_DEBOUNCE_MASK);
+    uint8_t val = hw_enable ? (uint8_t)(DAC3100_HS_DETECT_EN_MASK | DAC3100_HS_DEBOUNCE_128MS) : 0x00u;
+
+    esp_err_t err = dac_update_bits_u8(dac, 0, DAC3100_P0_HEADSET_DETECT, mask, val);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    /* Clear any sticky headset event flag on Page 0 Reg 44 */
+    uint8_t flags = 0;
+    (void)dac_read_u8(dac, 0, DAC3100_P0_INTR_FLAG_2, &flags);
+
+    dac->auto_jack_switch = hw_enable ? auto_switch : false;
+    return ESP_OK;
+}
+
+esp_err_t board_dac3100_read_headset_detected(board_dac3100_t *dac, bool *out_detected)
+{
+    if (dac == NULL || dac->dev == NULL || out_detected == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    uint8_t status = 0;
+    esp_err_t err = dac_read_u8(dac, 0, DAC3100_P0_HEADSET_STATUS, &status);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    bool detected = ((status & DAC3100_HS_STATUS_MASK) != 0u);
+    dac->headset_detected = detected;
+    *out_detected = detected;
+    return ESP_OK;
+}
+
+esp_err_t board_dac3100_update_auto_output(board_dac3100_t *dac, bool *out_changed)
+{
+    if (dac == NULL || dac->dev == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (out_changed != NULL) {
+        *out_changed = false;
+    }
+
+    bool detected = false;
+    esp_err_t err = board_dac3100_read_headset_detected(dac, &detected);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    if (!dac->auto_jack_switch) {
+        return ESP_OK;
+    }
+
+    board_dac3100_out_t target_out = detected ? BOARD_DAC3100_OUT_HEADPHONE : BOARD_DAC3100_OUT_SPEAKER;
+    if (dac->out == target_out) {
+        return ESP_OK;
+    }
+
+    err = board_dac3100_set_output(dac, target_out);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    if (out_changed != NULL) {
+        *out_changed = true;
+    }
+
+    ESP_LOGI(TAG, "Auto-switched output to %s (headset_detected=%d)",
+             detected ? "HEADPHONE" : "SPEAKER", (int)detected);
     return ESP_OK;
 }
