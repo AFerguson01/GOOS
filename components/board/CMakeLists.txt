@@ -7,7 +7,7 @@ idf_component_register(
         "board_mcp23017.c"
         "board_ws2812b.c"
     INCLUDE_DIRS "."
-    PRIV_REQUIRES 
+    REQUIRES 
         esp_driver_i2c
         esp_driver_gpio
         esp_driver_rmt

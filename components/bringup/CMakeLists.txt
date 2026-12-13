@@ -6,7 +6,7 @@ idf_component_register(
         "bringup_display.c" 
         "bringup_i2c.c"
     INCLUDE_DIRS "."
-    PRIV_REQUIRES 
-        esp_driver_i2c
+    REQUIRES 
+        esp_driver_i2s
         board
 )
